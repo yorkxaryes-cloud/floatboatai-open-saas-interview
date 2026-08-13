@@ -5,6 +5,7 @@ import {
   createTask,
   deleteTask,
   generateGptResponse,
+  getAiUsageStats,
   getAllTasksByUser,
   getGptResponses,
   updateTask,
@@ -14,7 +15,10 @@ export const demoAiAppSpec: Spec = [
   route("DemoAppRoute", "/demo-app", page(DemoAppPage, { authRequired: true })),
 
   query(getGptResponses, { entities: ["User", "GptResponse"] }),
-  action(generateGptResponse, { entities: ["User", "Task", "GptResponse"] }),
+  query(getAiUsageStats, { entities: ["User", "AiUsageLog"] }),
+  action(generateGptResponse, {
+    entities: ["User", "Task", "GptResponse", "AiUsageLog"],
+  }),
 
   query(getAllTasksByUser, { entities: ["Task"] }),
   action(createTask, { entities: ["Task"] }),

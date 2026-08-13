@@ -4,6 +4,7 @@ import {
   createTask,
   deleteTask,
   generateGptResponse,
+  getAiUsageStats,
   getAllTasksByUser,
   updateTask,
   useQuery,
@@ -32,6 +33,13 @@ import type {
   TaskPriority,
 } from "./schedule";
 
+function createIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `ik-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function DemoAppPage() {
   return (
     <div className="py-10 lg:mt-10">
@@ -42,10 +50,11 @@ export function DemoAppPage() {
           </h2>
         </div>
         <p className="text-muted-foreground mx-auto mt-6 max-w-2xl text-center text-lg leading-8">
-          This example app uses OpenAI's chat completions with function calling
-          to return a structured JSON object. Try it out, enter your day's
-          tasks, and let AI do the rest!
+          This example app uses OpenAI&apos;s chat completions with function
+          calling to return a structured JSON object. Try it out, enter your
+          day&apos;s tasks, and let AI do the rest!
         </p>
+        <AiUsagePanel />
         {/* begin AI-powered Todo List */}
         <Card className="bg-muted/10 my-8">
           <CardContent className="mx-auto my-8 space-y-10 px-6 py-10 sm:w-[90%] md:w-[70%] lg:w-[50%]">
@@ -54,6 +63,88 @@ export function DemoAppPage() {
         </Card>
         {/* end AI-powered Todo List */}
       </div>
+    </div>
+  );
+}
+
+function AiUsagePanel() {
+  const { data: stats, isLoading } = useQuery(getAiUsageStats);
+
+  if (isLoading || !stats) {
+    return (
+      <p className="text-muted-foreground mx-auto mt-6 max-w-2xl text-center text-sm">
+        Loading AI usage…
+      </p>
+    );
+  }
+
+  return (
+    <Card
+      className="bg-muted/10 mx-auto mt-8 max-w-2xl"
+      data-testid="ai-usage-panel"
+    >
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base font-semibold">
+          AI usage &amp; abuse controls
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Stat
+            label="Credits"
+            value={stats.isSubscribed ? "Unlimited" : String(stats.credits)}
+          />
+          <Stat
+            label="Rate window"
+            value={`${stats.requestsInWindow}/${stats.rateLimitMax} per ${stats.rateLimitWindowSeconds}s`}
+          />
+          <Stat
+            label="Successful calls"
+            value={String(stats.totalSuccessfulCalls)}
+          />
+          <Stat
+            label="Est. cost"
+            value={`$${stats.estimatedCostUsd.toFixed(4)}`}
+          />
+        </div>
+        {stats.recentLogs.length > 0 && (
+          <div className="border-border overflow-hidden rounded-md border">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-muted/40 text-muted-foreground">
+                <tr>
+                  <th className="px-3 py-2 font-medium">When</th>
+                  <th className="px-3 py-2 font-medium">Status</th>
+                  <th className="px-3 py-2 font-medium">Tokens</th>
+                  <th className="px-3 py-2 font-medium">Charged</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.recentLogs.map((log) => (
+                  <tr key={log.id} className="border-border border-t">
+                    <td className="text-muted-foreground px-3 py-2">
+                      {new Date(log.createdAt).toLocaleString()}
+                    </td>
+                    <td className="px-3 py-2">{log.status}</td>
+                    <td className="px-3 py-2">{log.totalTokens ?? "—"}</td>
+                    <td className="px-3 py-2">
+                      {log.creditCharged ? "yes" : "no"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="bg-background/60 rounded-md px-3 py-2">
+      <div className="text-muted-foreground text-xs">{label}</div>
+      <div className="text-foreground mt-0.5 font-medium">{value}</div>
     </div>
   );
 }
@@ -132,6 +223,7 @@ function NewTaskForm({
 
   const { data: tasks, isLoading: isTasksLoading } =
     useQuery(getAllTasksByUser);
+  const { refetch: refetchUsage } = useQuery(getAiUsageStats);
 
   const handleSubmit = async () => {
     try {
@@ -145,14 +237,17 @@ function NewTaskForm({
   };
 
   const handleGeneratePlan = async () => {
+    const idempotencyKey = createIdempotencyKey();
     try {
       setIsPlanGenerating(true);
-      const response = await generateGptResponse({
+      const schedule = await generateGptResponse({
         hours: todaysHours,
+        idempotencyKey,
       });
-      if (response) {
-        setResponse(response);
+      if (schedule) {
+        setResponse(schedule);
       }
+      await refetchUsage();
     } catch (err) {
       const statusCode =
         err && typeof err === "object" && "statusCode" in err
@@ -175,6 +270,23 @@ function NewTaskForm({
             </ToastAction>
           ),
         });
+      } else if (statusCode === 429) {
+        toast({
+          title: "Rate limit reached",
+          description:
+            err instanceof Error
+              ? err.message
+              : "Too many AI requests. Please wait and try again.",
+          variant: "destructive",
+        });
+      } else if (statusCode === 409) {
+        toast({
+          title: "Duplicate request",
+          description:
+            err instanceof Error
+              ? err.message
+              : "This request was already processed.",
+        });
       } else {
         toast({
           title: "Error",
@@ -183,6 +295,7 @@ function NewTaskForm({
           variant: "destructive",
         });
       }
+      await refetchUsage();
     } finally {
       setIsPlanGenerating(false);
     }
@@ -282,7 +395,7 @@ function NewTaskForm({
       {!!response && (
         <div className="flex flex-col">
           <h3 className="text-foreground mb-4 text-lg font-semibold">
-            Today's Schedule
+            Today&apos;s Schedule
           </h3>
           <Schedule schedule={response} />
         </div>
@@ -393,7 +506,7 @@ function Schedule({ schedule }: { schedule: GeneratedSchedule }) {
             })
         ) : (
           <div className="text-muted-foreground text-center">
-            OpenAI didn't return any Tasks. Try again.
+            OpenAI didn&apos;t return any Tasks. Try again.
           </div>
         )}
       </div>
@@ -439,7 +552,7 @@ function TaskCard({
           </ul>
         ) : (
           <div className="text-muted-foreground text-center">
-            OpenAI didn't return any Task Items. Try again.
+            OpenAI didn&apos;t return any Task Items. Try again.
           </div>
         )}
       </CardContent>
