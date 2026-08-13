@@ -26,6 +26,37 @@ model User {
   contactFormMessages       ContactFormMessage[]
   tasks                     Task[]
   files                     File[]
+  aiUsageLogs               AiUsageLog[]
+}
+
+// Audit + metering for AI operations (credits, rate limits, idempotency).
+model AiUsageLog {
+  id                 String   @id @default(uuid())
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user               User     @relation(fields: [userId], references: [id])
+  userId             String
+
+  action             String   // e.g. "generateGptResponse"
+  status             String   // pending | success | failed | insufficient_credits
+
+  // Optional client key; unique per user so retries cannot double-charge.
+  idempotencyKey     String?
+
+  model              String?
+  promptTokens       Int?
+  completionTokens   Int?
+  totalTokens        Int?
+  estimatedCostUsd   Float?
+
+  creditCharged      Boolean  @default(false)
+  errorMessage       String?
+  // Stored on success so identical idempotency keys can replay without a new OpenAI call.
+  resultJson         String?
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, action, createdAt])
 }
 
 model GptResponse {
