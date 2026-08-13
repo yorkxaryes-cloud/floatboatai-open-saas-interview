@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+# Prefer the generated sitemap (Starlight emits this when `site` is set).
+Sitemap: https://your-site.com/sitemap-index.xml
